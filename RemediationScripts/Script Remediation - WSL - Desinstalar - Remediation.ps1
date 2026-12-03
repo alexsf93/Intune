@@ -30,24 +30,31 @@ if (-not $isAdmin) {
     exit 1
 }
 
+$ErrorActionPreference = 'Continue'
+$script:operationsFailed = 0
+$script:operationsSuccess = 0
+
 # 1. Detener procesos de WSL para evitar bloqueos de archivos
 try {
     if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
         & wsl.exe --shutdown | Out-Null
     }
 } catch {}
-Stop-Process -Name "wslhost", "wsl" -Force -ErrorAction SilentlyContinue
+
+@("wslhost", "wsl") | ForEach-Object {
+    Stop-Process -Name $_ -Force -ErrorAction SilentlyContinue
+}
 
 # 2. Desinstalar y limpiar distribuciones de Linux para todos los perfiles de usuario
 $profilesPath = "HKLM:\Software\Microsoft\Windows NT\CurrentVersion\ProfileList"
 if (Test-Path $profilesPath) {
     $profiles = Get-ChildItem -Path $profilesPath -ErrorAction SilentlyContinue
-    foreach ($profile in $profiles) {
-        $sid = $profile.PSChildName
+    foreach ($userProfile in $profiles) {
+        $sid = $userProfile.PSChildName
         # Omitir SIDs de sistema
         if ($sid -notlike "S-1-5-21-*") { continue }
 
-        $profileImagePath = $profile.GetValue("ProfileImagePath")
+        $profileImagePath = $userProfile.GetValue("ProfileImagePath")
         if (-not $profileImagePath -or -not (Test-Path $profileImagePath)) { continue }
 
         $userHiveLoaded = Test-Path "Registry::HKEY_USERS\$sid"
@@ -93,6 +100,8 @@ if (Test-Path $profilesPath) {
                             }
                             Remove-Item -Path $lxssPath -Recurse -Force -ErrorAction SilentlyContinue
                         }
+                    } else {
+                        Write-Error "No se pudo cargar la colmena NTUSER.DAT del usuario ${sid}"
                     }
                 } catch {
                     Write-Error "Error al procesar la colmena offline del usuario ${sid}: $_"
@@ -155,7 +164,7 @@ try {
 # 5. Desinstalar el instalador MSI de WSL (Clasico) si se encuentra registrado
 $msiKeys = @(
     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-    "HKLM:\Software\Wow6432Node\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    "HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
 )
 foreach ($keyPath in $msiKeys) {
     if (Test-Path $keyPath) {
@@ -184,10 +193,14 @@ try {
 }
 
 # 7. Limpieza de binarios residuales
-$wslInstallDir = "C:\Program Files\WSL"
+$wslInstallDir = Join-Path $env:ProgramFiles "WSL"
 if (Test-Path $wslInstallDir) {
     Remove-Item -Path $wslInstallDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Output "Remediacion completada. Se puede requerir reinicio para finalizar la desinstalacion."
+if ($script:operationsFailed -gt 0) {
+    Write-Output "Se registraron $($script:operationsFailed) error(es) durante la ejecucion."
+    exit 1
+}
 exit 0

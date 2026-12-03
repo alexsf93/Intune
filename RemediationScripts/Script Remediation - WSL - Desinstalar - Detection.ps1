@@ -20,7 +20,7 @@
     Executes as Intune Detection Script.
 
 .NOTES
-    Name: Script Remediation - Desinstalar WSL - Detection.ps1
+    Name: Script Remediation - WSL - Desinstalar - Detection.ps1
     Author: Alejandro Suarez (@alexsf93)
     Version: 1.1.0
     Date: 2026-06-22
@@ -39,7 +39,9 @@ try {
         $WslDetected = $true
         $DetectionReasons.Add("Caracteristica opcional habilitada")
     }
-} catch {}
+} catch {
+    Write-Warning "Error al verificar caracteristica Windows: $_"
+}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. Binarios de WSL instalados localmente (instalacion via Store / binarios)
@@ -71,7 +73,9 @@ try {
         $WslDetected = $true
         $DetectionReasons.Add("AppX WSL instalado ($($wslAppx.Version))")
     }
-} catch {}
+} catch {
+    Write-Warning "Error al verificar AppX WSL: $_"
+}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 5. Paquetes AppX de distribuciones de Linux (Store / sideload / manual)
@@ -97,7 +101,9 @@ try {
             break
         }
     }
-} catch {}
+} catch {
+    Write-Warning "Error al buscar distribuciones AppX: $_"
+}
 
 # 5b. Paquetes AppX provisionados (presentes en la imagen, aun sin usuarios)
 try {
@@ -113,14 +119,16 @@ try {
         $WslDetected = $true
         $DetectionReasons.Add("AppX provisionado WSL/distro: $provNames")
     }
-} catch {}
+} catch {
+    Write-Warning "Error al verificar paquetes provisionados: $_"
+}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 6. Instalador MSI clasico de WSL (registro de desinstalacion en HKLM)
 # ─────────────────────────────────────────────────────────────────────────────
 $msiKeys = @(
     "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall",
-    "HKLM:\Software\Wow6432Node\Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    "HKLM:\Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
 )
 foreach ($keyPath in $msiKeys) {
     if (-not (Test-Path $keyPath)) { continue }
@@ -142,11 +150,12 @@ $detectedDistros = [System.Collections.Generic.List[string]]::new()
 
 if (Test-Path $profilesPath) {
     $profiles = Get-ChildItem -Path $profilesPath -ErrorAction SilentlyContinue
-    foreach ($profile in $profiles) {
-        $sid = $profile.PSChildName
-        if ($sid -notlike "S-1-5-21-*") { continue }
+    foreach ($userProfile in $profiles) {
+        $sid = $userProfile.PSChildName
+        # Incluir SID locales (S-1-5-21-*) y Entra ID (S-1-12-1-*)
+        if ($sid -notlike "S-1-5-21-*" -and $sid -notlike "S-1-12-1-*") { continue }
 
-        $profileImagePath = $profile.GetValue("ProfileImagePath")
+        $profileImagePath = $userProfile.GetValue("ProfileImagePath")
         if (-not $profileImagePath -or -not (Test-Path $profileImagePath)) { continue }
 
         $userHiveLoaded = Test-Path "Registry::HKEY_USERS\$sid"
@@ -178,6 +187,7 @@ if (Test-Path $profilesPath) {
                     }
                 }
             } catch {
+                Write-Warning "Error al cargar hive para SID $sid : $_"
             } finally {
                 if ($loaded) {
                     [GC]::Collect()
