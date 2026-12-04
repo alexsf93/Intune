@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     REMEDIATION SCRIPT: Instalar y configurar WSL 2 con Ubuntu
 
@@ -11,7 +11,7 @@
 
 .NOTES
     Name: Script Remediation - WSL - Instalar Ubuntu - Remediation.ps1
-    Version: 2.0.1
+    Version: 2.0.2
     Author: Alejandro Suárez (@alexsf93)
     Date: 2026-12-03
     Context: System, PowerShell 64-bit
@@ -138,6 +138,17 @@ function Enable-WindowsFeatures {
     Write-LogEntry "[OK] Paso 1: OK - Todas las características habilitadas"
 }
 
+function Invoke-WSLCommand {
+    param([string[]]$Arguments)
+
+    $ErrorActionPreference = 'Continue'
+    $output = & $script:WSLPath @Arguments 2>&1
+    return [PSCustomObject]@{
+        Output = ($output | ForEach-Object { "$_" }) -join ' '
+        ExitCode = $LASTEXITCODE
+    }
+}
+
 function Assert-WSLInstalled {
     Write-LogEntry "PASO 2: Verificando WSL..." -Level 'INFO'
     
@@ -151,48 +162,55 @@ function Assert-WSLInstalled {
     
     # Verificar versión
     try {
-        $output = & $script:WSLPath --version 2>&1
-        $exitCode = $LASTEXITCODE
-        Write-LogEntry "   wsl --version output: $output (exitCode: $exitCode)"
+        $versionResult = Invoke-WSLCommand -Arguments @('--version')
+        Write-LogEntry "   wsl --version output: $($versionResult.Output) (exitCode: $($versionResult.ExitCode))"
         
-        if ($exitCode -ne 0) {
-            Write-LogEntry "   [FALLO] WSL --version falló (código: $exitCode)" -Level 'ERROR'
-            Write-LogEntry "   Intentando instalar WSL..."
-            
-            $installOutput = & $script:WSLPath --install --no-distribution --web-download 2>&1
-            $installCode = $LASTEXITCODE
-            Write-LogEntry "   wsl --install output: $installOutput (exitCode: $installCode)"
-            
-            if ($installCode -ne 0) {
-                Write-LogEntry "   [FALLO] Error en descarga/instalación WSL (código: $installCode)" -Level 'ERROR'
-                Write-LogEntry "RESULTADO: FALLO (Paso 2) - No se pudo instalar WSL" -Level 'ERROR'
-                Write-Output "FAIL"
-                exit 1
-            }
-            
-            # Verificar si requiere reinicio
-            if ($LASTEXITCODE -eq 3010 -or $installOutput -match 'reinicio|restart|reboot' -or $installOutput -match 'Please restart') {
-                Write-LogEntry "   [ADVERTENCIA] WSL requiere reinicio del sistema" -Level 'WARN'
+        if ($versionResult.ExitCode -ne 0) {
+            Write-LogEntry "   [ADVERTENCIA] WSL --version falló (código: $($versionResult.ExitCode))" -Level 'WARN'
+            Write-LogEntry "   Intentando actualizar WSL..."
+
+            $updateResult = Invoke-WSLCommand -Arguments @('--update')
+            Write-LogEntry "   wsl --update output: $($updateResult.Output) (exitCode: $($updateResult.ExitCode))"
+
+            if ($updateResult.ExitCode -eq 3010) {
                 Write-LogEntry "RESULTADO: REINICIO REQUERIDO (Paso 2)" -Level 'WARN'
                 Write-Output "FAIL"
                 exit 1
+            }
+
+            if ($updateResult.ExitCode -ne 0) {
+                Write-LogEntry "   [ADVERTENCIA] Error al actualizar WSL (código: $($updateResult.ExitCode)). Intentando instalar WSL..." -Level 'WARN'
+                $installResult = Invoke-WSLCommand -Arguments @('--install', '--no-distribution', '--web-download')
+                Write-LogEntry "   wsl --install output: $($installResult.Output) (exitCode: $($installResult.ExitCode))"
+            
+                if ($installResult.ExitCode -eq 3010 -or $installResult.Output -match 'reinicio|restart|reboot') {
+                    Write-LogEntry "RESULTADO: REINICIO REQUERIDO (Paso 2)" -Level 'WARN'
+                    Write-Output "FAIL"
+                    exit 1
+                }
+
+                if ($installResult.ExitCode -ne 0) {
+                    Write-LogEntry "   [FALLO] Error en descarga/instalación WSL (código: $($installResult.ExitCode))" -Level 'ERROR'
+                    Write-LogEntry "RESULTADO: FALLO (Paso 2) - No se pudo actualizar ni instalar WSL" -Level 'ERROR'
+                    Write-Output "FAIL"
+                    exit 1
+                }
             }
             
             # Verificar nuevamente
             Start-Sleep -Seconds 2
-            $output = & $script:WSLPath --version 2>&1
-            $exitCode = $LASTEXITCODE
-            Write-LogEntry "   wsl --version (reintento): $output (exitCode: $exitCode)"
+            $versionResult = Invoke-WSLCommand -Arguments @('--version')
+            Write-LogEntry "   wsl --version (reintento): $($versionResult.Output) (exitCode: $($versionResult.ExitCode))"
             
-            if ($exitCode -ne 0) {
-                Write-LogEntry "   [ADVERTENCIA] WSL aún no funciona (se requiere reinicio)" -Level 'WARN'
-                Write-LogEntry "RESULTADO: REINICIO REQUERIDO (Paso 2)" -Level 'WARN'
+            if ($versionResult.ExitCode -ne 0) {
+                Write-LogEntry "   [FALLO] WSL aún no funciona; comprueba el error y si requiere reinicio" -Level 'ERROR'
+                Write-LogEntry "RESULTADO: FALLO (Paso 2) - WSL no disponible tras actualización o instalación" -Level 'ERROR'
                 Write-Output "FAIL"
                 exit 1
             }
         }
         
-        Write-LogEntry "   [OK] WSL instalado y funcionando: $output"
+        Write-LogEntry "   [OK] WSL instalado y funcionando: $($versionResult.Output)"
         Write-LogEntry "[OK] Paso 2: OK - WSL verificado"
     }
     catch {
@@ -247,10 +265,7 @@ function Get-UserSID {
 }
 
 function Install-UbuntuForUser {
-    param(
-        [string]$UserName,
-        [string]$UserSID
-    )
+    param([string]$UserName)
     
     Write-LogEntry "PASO 4: Instalando Ubuntu para $UserName..." -Level 'INFO'
     
@@ -325,7 +340,7 @@ function Install-UbuntuForUser {
         
         # Configurar usuario Linux
         LogInstall "Configurando usuario admininkoova..."
-        $linuxScript = @"
+        $linuxScript = @'
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 
@@ -363,14 +378,14 @@ if [ -f /etc/wsl.conf ]; then
             }
             next
         }
-        !skip && $0 !~ /^[[:space:]]*default[[:space:]]*=/ { print }
+        !skip { print }
     ' /etc/wsl.conf >> /etc/wsl.conf.tmp
 fi
 
 mv /etc/wsl.conf.tmp /etc/wsl.conf
 
 echo 'Configuración completada' >&2
-"@
+'@
 
         ($linuxScript.Replace("`r`n", "`n") + "`nexit 0`n") | & $wsl --distribution Ubuntu --user root --exec /bin/sh -s 2>&1 | ForEach-Object { LogInstall "linux: $_" }
         if ($LASTEXITCODE -ne 0) {
@@ -405,7 +420,7 @@ echo 'Configuración completada' >&2
     try {
         $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
                                           -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
-        $principal = New-ScheduledTaskPrincipal -UserId $UserSID -LogonType Interactive -RunLevel Limited
+        $principal = New-ScheduledTaskPrincipal -UserId $UserName -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
                                                  -ExecutionTimeLimit (New-TimeSpan -Minutes 25)
         
@@ -473,14 +488,15 @@ echo 'Configuración completada' >&2
         
         if ($info.LastTaskResult -ne 0) {
             $errorMap = @{
-                10 = "descarga de Ubuntu"
-                11 = "configuración Linux"
-                12 = "reinicio de Ubuntu"
-                13 = "verificación final"
-                14 = "WSL 2 no disponible"
+                '10' = "descarga de Ubuntu"
+                '11' = "configuración Linux"
+                '12' = "reinicio de Ubuntu"
+                '13' = "verificación final"
+                '14' = "WSL 2 no disponible"
             }
-            if ($errorMap.ContainsKey($info.LastTaskResult)) {
-                $errorDesc = $errorMap[$info.LastTaskResult]
+            $taskResult = [string]$info.LastTaskResult
+            if ($errorMap.ContainsKey($taskResult)) {
+                $errorDesc = $errorMap[$taskResult]
             } else {
                 $errorDesc = "desconocido"
             }
@@ -517,9 +533,9 @@ try {
     Assert-WSLInstalled
     
     $userName = Get-InteractiveUser
-    $userSID = Get-UserSID -UserName $userName
+    $null = Get-UserSID -UserName $userName
     
-    Install-UbuntuForUser -UserName $userName -UserSID $userSID
+    Install-UbuntuForUser -UserName $userName
     
     # Éxito
     Write-LogEntry "========================================" -Level 'INFO'

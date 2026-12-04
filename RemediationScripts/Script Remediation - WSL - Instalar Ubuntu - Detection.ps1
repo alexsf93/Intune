@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     DETECTION SCRIPT: Verificar WSL 2 y Ubuntu configurados correctamente
 
@@ -11,7 +11,7 @@
 
 .NOTES
     Name: Script Remediation - WSL - Instalar Ubuntu - Detection.ps1
-    Version: 2.0.1
+    Version: 2.0.2
     Author: Alejandro Suárez (@alexsf93)
     Date: 2026-12-03
     Context: System, PowerShell 64-bit
@@ -108,7 +108,7 @@ function Get-UbuntuDistro {
 }
 
 function Test-UbuntuUser {
-    param([string]$UserSID)
+    param([string]$UserName)
     
     $taskName = $null
     
@@ -136,7 +136,7 @@ function Test-UbuntuUser {
         
         $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" `
                                           -Argument "-NoProfile -NonInteractive -EncodedCommand $encoded"
-        $principal = New-ScheduledTaskPrincipal -UserId $UserSID -LogonType Interactive -RunLevel Limited
+        $principal = New-ScheduledTaskPrincipal -UserId $UserName -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
                                                  -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
         
@@ -288,7 +288,7 @@ try {
     # Paso 6: Verificar usuario admininkoova y sudo
     Write-LogEntry "PASO 6: Verificando usuario admininkoova y sudo..." -Level 'INFO'
     
-    $userConfigured = Test-UbuntuUser -UserSID $userSID
+    $userConfigured = Test-UbuntuUser -UserName $userName
     if (-not $userConfigured) {
         Write-LogEntry "RESULTADO: FALLO (Paso 6) - Usuario admininkoova no configurado" -Level 'ERROR'
         Write-Output "FAIL"
